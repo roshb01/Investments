@@ -1,0 +1,26 @@
+name: עדכון שערי מטבע
+on:
+  schedule:
+    - cron: '40 14 * * 1-5'   # 16:40 שעון ישראל (חורף), אחרי פרסום השער היציג
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  rates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: משיכת השערים היציגים מבנק ישראל
+        run: |
+          set -euo pipefail
+          curl -sSf --retry 3 -H 'Accept: application/json' https://boi.org.il/PublicApi/GetExchangeRates -o raw.json
+          jq '{date:(map(.lastUpdate)|max|.[0:10]), source:"בנק ישראל — שערים יציגים",
+               rates:(map(select(.key|IN("USD","EUR","GBP","CAD","JPY","CHF","AUD")) | {key, value:(.currentExchangeRate/.unit)}) | from_entries)}' raw.json > new.json
+          test "$(jq '.rates.USD' new.json)" != "null"
+          mv new.json rates.json && rm raw.json
+      - name: שמירה
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rates.json
+          git diff --cached --quiet || (git commit -m "שערי מטבע $(jq -r .date rates.json)" && git push)
