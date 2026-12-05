@@ -12,15 +12,45 @@ jobs:
       - uses: actions/checkout@v4
       - name: משיכת השערים היציגים מבנק ישראל
         run: |
-          set -euo pipefail
-          curl -sSf --retry 3 -H 'Accept: application/json' https://boi.org.il/PublicApi/GetExchangeRates -o raw.json
-          jq '{date:(map(.lastUpdate)|max|.[0:10]), source:"בנק ישראל — שערים יציגים",
-               rates:(map(select(.key|IN("USD","EUR","GBP","CAD","JPY","CHF","AUD")) | {key, value:(.currentExchangeRate/.unit)}) | from_entries)}' raw.json > new.json
-          test "$(jq '.rates.USD' new.json)" != "null"
-          mv new.json rates.json && rm raw.json
+          python3 - <<'PY'
+          import json, urllib.request, datetime, csv, io, sys
+          H = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36',
+               'Accept': 'application/json,text/csv,*/*'}
+          CUR = ['USD', 'EUR', 'GBP', 'CAD', 'JPY', 'CHF', 'AUD']
+          def get(u):
+              return urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=40).read().decode('utf-8-sig')
+          rates, date, err = {}, None, []
+          try:
+              d = json.loads(get('https://boi.org.il/PublicApi/GetExchangeRates'))
+              for x in d:
+                  if x['key'] in CUR:
+                      rates[x['key']] = x['currentExchangeRate'] / x['unit']
+              date = max(x['lastUpdate'] for x in d)[:10]
+          except Exception as e:
+              err.append(f'PublicApi: {e}')
+          if 'USD' not in rates:
+              start = (datetime.date.today() - datetime.timedelta(days=14)).isoformat()
+              for c in CUR:
+                  try:
+                      t = get(f'https://edge.boi.gov.il/FusionEdgeServer/sdmx/v2/data/dataflow/BOI.STATISTICS/EXR/1.0/RER_{c}_ILS?format=csv&startperiod={start}')
+                      rows = [r for r in csv.DictReader(io.StringIO(t)) if r.get('OBS_VALUE')]
+                      r = max(rows, key=lambda r: r['TIME_PERIOD'])
+                      v = float(r['OBS_VALUE'])
+                      if c == 'JPY' and v > 0.5:
+                          v /= 100
+                      rates[c] = v
+                      date = max(date or '', r['TIME_PERIOD'])
+                  except Exception as e:
+                      err.append(f'SDMX {c}: {e}')
+          if 'USD' not in rates:
+              print('\n'.join(err)); sys.exit(1)
+          json.dump({'date': date, 'source': 'בנק ישראל — שערים יציגים', 'rates': rates},
+                    open('rates.json', 'w'), ensure_ascii=False)
+          print(date, rates)
+          PY
       - name: שמירה
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add rates.json
-          git diff --cached --quiet || (git commit -m "שערי מטבע $(jq -r .date rates.json)" && git push)
+          git diff --cached --quiet || (git commit -m "שערי מטבע $(date +%F)" && git push)
